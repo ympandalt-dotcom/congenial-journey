@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Model Fetch</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15140f);--ink:light-dark(#15140f,#f6f3e6);--soft:light-dark(#5d5a4e,#b5b09c);--line:light-dark(#d8d5c8,#3a382e);--field:#ffd02e;--blue:light-dark(#1f3df5,#9aabff);--bad:light-dark(#b3200e,#ff9d8c)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+.wrap{max-width:1040px;margin:auto;padding-inline:16px}
+h1,h2,p{margin:0}
+a{color:var(--blue)}
+button,.btn{font-family:inherit;font-size:16px;font-weight:600;line-height:1.2;min-height:46px;padding:10px 18px;border:0;border-radius:8px;background:#15140f;color:#fff;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #1f3df5;outline-offset:2px}
+input,textarea{font-family:inherit;font-size:16px;line-height:1.45;width:100%;padding:12px;border:2px solid #15140f;border-radius:8px;background:#fff;color:#15140f}
+header{background:var(--field);color:#15140f;padding:28px 0 32px}
+header .wrap{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:32px;align-items:center}
+h1{font-size:clamp(32px,6vw,50px);line-height:1.05;letter-spacing:-.02em;margin-bottom:8px}
+label{display:block;font-weight:600;margin:16px 0 6px}
+canvas{width:100%;aspect-ratio:1;display:block}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row input[type=password]{flex:1 1 180px}
+.check{display:flex;gap:8px;align-items:center;font-weight:400;margin:8px 0 18px;min-height:32px}
+.check input{width:20px;height:20px;accent-color:#15140f;color-scheme:light}
+header a{color:#15140f}
+@media(max-width:700px){header .wrap{grid-template-columns:minmax(0,1fr)}canvas{display:none}#go{width:100%}}
+main{padding-block:20px 32px}
+#msg{color:var(--bad);font-weight:600}
+.item{display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px;padding:20px 0;border-bottom:1px solid var(--line)}
+.item img,.ph{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:8px;background:var(--line)}
+.item h2{font-size:21px;line-height:1.25;overflow-wrap:anywhere}
+.item p{color:var(--soft);overflow-wrap:anywhere}
+.item .row{margin-top:12px}
+.item .err{color:var(--bad);margin-top:8px}
+.item button{background:#1f3df5}
+.item button.plain{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
+@media(max-width:560px){.item{grid-template-columns:minmax(0,1fr);gap:12px}}
+footer{color:var(--soft);font-size:14px;padding-bottom:40px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<form id="form">
+<h1>Paste a link, get the model</h1>
+<p>Downloads Sketchfab models as glTF, GLB or USDZ.</p>
+<label for="urls">Sketchfab links, one per line</label>
+<textarea id="urls" rows="3" placeholder="https://sketchfab.com/3d-models/..." autocapitalize="off" spellcheck="false"></textarea>
+<label for="token">Your API token</label>
+<div class="row"><input id="token" type="password" autocomplete="off" placeholder="Paste token">
+<a href="https://sketchfab.com/settings/password" target="_blank" rel="noopener">Get token</a></div>
+<label class="check"><input id="keep" type="checkbox"> Remember token on this device</label>
+<button id="go">Find models</button>
+</form>
+<canvas id="art" aria-hidden="true"></canvas>
+</div></header>
+<main class="wrap"><p id="msg" role="alert" hidden></p><div id="list" aria-live="polite"></div></main>
+<footer class="wrap">Works only for models whose author allows downloads. Follow each model's license and credit the author. Your token is sent only to Sketchfab. This is an unofficial tool, not affiliated with Sketchfab.</footer>
+<script>
+{
+const API='https://api.sketchfab.com/v3/models/',KEY='model-fetch-token';
+const $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const web=u=>/^https:\/\//i.test(u||'')?u:'';
+const store=(v)=>{try{v?localStorage.setItem(KEY,v):localStorage.removeItem(KEY)}catch{}};
+try{const t=localStorage.getItem(KEY);if(t){$('token').value=t;$('keep').checked=true}}catch{}
+const saveToken=()=>store($('keep').checked?$('token').value.trim():'');
+$('keep').onchange=$('token').onchange=saveToken;
+
+function uid(text){
+  if(/^[0-9a-f]{32}$/i.test(text))return text.toLowerCase();
+  let u;try{u=new URL(/^https?:\/\//i.test(text)?text:'https://'+text)}catch{throw Error('That is not a link.')}
+  if(u.hostname==='skfb.ly')throw Error('Short links can\'t be read here. Open it, then paste the full address.');
+  if(!/(^|\.)sketchfab\.com$/.test(u.hostname))throw Error('That is not a Sketchfab link.');
+  const m=u.pathname.match(/(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/gi);
+  if(!m)throw Error('That link does not point to a model.');
+  return m.at(-1).toLowerCase();
+}
+async function get(path,token){
+  let r;
+  try{r=await fetch(API+path,token?{headers:{Authorization:'Token '+token}}:{})}
+  catch{throw Error('Could not reach Sketchfab. Check your connection, and open this page in a normal browser tab, not a preview.')}
+  if(!r.ok)throw Error({401:'Sketchfab rejected the token. Check it and try again.',403:'You do not have permission to download this model.',404:'Model not found, or it is private.',429:'Too many requests. Wait a little and try again.'}[r.status]||'Sketchfab returned error '+r.status+'.');
+  return r.json();
+}
+const size=n=>n?' · '+(n<1e6?Math.ceil(n/1e3)+' KB':(n/1e6).toFixed(1)+' MB'):'';
+const NAMES={gltf:'glTF (zip)',glb:'GLB',usdz:'USDZ',source:'Source'};
+
+async function add(link,token){
+  const box=el('article','','item'),pic=el('div','','ph'),info=el('div');
+  const title=el('h2','Loading…'),by=el('p',link),row=el('div','','row'),err=el('p','','err');
+  info.append(title,by,row,err);box.append(pic,info);$('list').append(box);
+  try{
+    const id=uid(link),m=await get(id,token);
+    const author=m.user?.displayName||m.user?.username||'unknown',lic=m.license?.label||'License on model page';
+    const page=web(m.viewerUrl)||'https://sketchfab.com/models/'+id;
+    title.textContent=m.name||'Untitled';by.textContent='By '+author+' · '+lic+' · ';
+    const a=el('a','View page');a.href=page;a.target='_blank';a.rel='noopener';by.append(a);
+    const thumbs=(m.thumbnails?.images||[]).filter(i=>web(i.url)).sort((x,y)=>x.width-y.width);
+    const t=thumbs.find(i=>i.width>=480)||thumbs.at(-1);
+    if(t){const img=el('img');img.alt='';img.src=t.url;pic.replaceWith(img)}
+    if(m.isDownloadable===false)throw Error('The author has not enabled downloads for this model.');
+    if(!token)throw Error('Add your API token above, then press Find models again.');
+    let files=await get(id+'/download',token),at=Date.now();
+    for(const k of Object.keys(files).filter(k=>web(files[k]?.url))){
+      const b=el('button',(NAMES[k]||k)+size(files[k].size));b.type='button';
+      b.onclick=async()=>{
+        b.disabled=true;err.textContent='';
+        try{
+          // Sketchfab's file links expire after a few minutes, so renew old ones.
+          if(Date.now()-at>((files[k]?.expires||300)-60)*1000){files=await get(id+'/download',token);at=Date.now()}
+          const url=web(files[k]?.url);if(!url)throw Error('That format is no longer available.');
+          const d=el('a');d.href=url;d.download='';d.rel='noopener';document.body.append(d);d.click();d.remove();
+        }catch(e){err.textContent=e.message}
+        b.disabled=false;
+      };
+      row.append(b);
+    }
+    if(!row.children.length)throw Error('Sketchfab offered no files for this model.');
+    const c=el('button','Copy credit','plain');c.type='button';
+    c.onclick=async()=>{const s=`"${m.name}" by ${author}, ${lic}. ${page}`;
+      try{await navigator.clipboard.writeText(s);c.textContent='Copied'}catch{err.textContent=s}};
+    row.append(c);
+  }catch(e){if(title.textContent==='Loading…')title.textContent='Could not load';err.textContent=e.message}
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault();saveToken();
+  const links=[...new Set($('urls').value.split(/\s+/).filter(Boolean))];
+  $('msg').hidden=!!links.length;$('msg').textContent='Paste at least one Sketchfab link.';
+  if(!links.length)return;
+  $('list').replaceChildren();$('go').disabled=true;$('go').textContent='Finding…';
+  if(innerWidth<=700)document.querySelector('main').scrollIntoView();
+  for(const l of links)await add(l,$('token').value.trim());
+  $('go').disabled=false;$('go').textContent='Find models';
+};
+
+// Turning wireframe torus
+const cv=$('art'),g=cv.getContext('2d'),U=28,V=12,still=matchMedia('(prefers-reduced-motion:reduce)');
+function draw(ms){
+  const w=cv.clientWidth;
+  if(w){
+    const d=Math.min(devicePixelRatio||1,2);if(cv.width!==Math.round(w*d))cv.width=cv.height=Math.round(w*d);
+    g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,w);g.lineWidth=1.6;g.lineJoin='round';g.strokeStyle='#15140f';
+    const r=ms/5000,P=(i,j)=>{const u=i/U*2*Math.PI,v=j/V*2*Math.PI,q=1+.45*Math.cos(v);
+      let x=q*Math.cos(u),y=q*Math.sin(u),z=.45*Math.sin(v);
+      [x,z]=[x*Math.cos(r)-z*Math.sin(r),x*Math.sin(r)+z*Math.cos(r)];
+      [y,z]=[y*.6-z*.8,y*.8+z*.6];const s=w*1.15/(z+4.4);return[w/2+x*s,w/2+y*s,z]};
+    const F=[];for(let i=0;i<U;i++)for(let j=0;j<V;j++){const p=[P(i,j),P(i+1,j),P(i+1,j+1),P(i,j+1)];F.push([p,p.reduce((a,b)=>a+b[2],0),(i+j)%9==0])}
+    F.sort((a,b)=>b[1]-a[1]);
+    for(const[p,,on]of F){g.beginPath();p.forEach(q=>g.lineTo(q[0],q[1]));g.closePath();g.fillStyle=on?'#1f3df5':'#fff';g.fill();g.stroke()}
+  }
+  if(!still.matches)requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
